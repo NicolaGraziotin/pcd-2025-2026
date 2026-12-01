@@ -442,62 +442,62 @@ rappresenta un attore o un task in una fase, non una pallina.
 ![Rete di Petri del canale di input: EDT, buffer limitato e ActiveController.](figures/petri-input-controller.png)
 
 La rete astrae il percorso dell'input umano. L'EDT non esegue il comando: lo
-inserisce in un `BoundedBufferImpl<Cmd>` di capacità K = 100, da cui il thread
-`ActiveController` lo preleva e lo esegue sul modello. La place `buffer.empty`
-contiene i posti liberi, `buffer.items` i comandi pendenti; la loro somma è
+inserisce in un BoundedBufferImpl<Cmd> di capacità K = 100, da cui il thread
+ActiveController lo preleva e lo esegue sul modello. La place buffer.empty
+contiene i posti liberi, buffer.items i comandi pendenti; la loro somma è
 invariante e pari a K.
 
-- `put(Cmd)` consuma un posto libero e il gettone dell'EDT, produce un comando e
+- put(Cmd) consuma un posto libero e il gettone dell'EDT, produce un comando e
   restituisce l'EDT in attesa. Nella versione multithread è bloccante se il buffer
   è pieno.
-- `get()` consuma un comando e il gettone del controller, libera un posto e porta
+- get() consuma un comando e il gettone del controller, libera un posto e porta
   il controller in esecuzione.
-- `esecuzione completata` riporta il controller in attesa del prossimo comando.
+- esecuzione completata riporta il controller in attesa del prossimo comando.
 
-La rete è **K-bounded**: `buffer.items` e `buffer.empty` non superano mai K,
-`Controller_Idle + Executing_Cmd = 1` e `EDT_Idle = 1`. È inoltre **viva**: se il
-buffer è vuoto `get()` è disabilitata ma `put()` è abilitata, perché l'EDT è pronto
-e c'è almeno un posto libero; se il buffer è pieno `put()` è disabilitata ma
-`get()` è abilitata, perché il controller è pronto e ci sono comandi da consumare.
+La rete è **K-bounded**: buffer.items e buffer.empty non superano mai K,
+Controller_Idle + Executing_Cmd = 1 e EDT_Idle = 1. È inoltre **viva**: se il
+buffer è vuoto get() è disabilitata ma put() è abilitata, perché l'EDT è pronto
+e c'è almeno un posto libero; se il buffer è pieno put() è disabilitata ma
+get() è abilitata, perché il controller è pronto e ci sono comandi da consumare.
 Non esiste quindi una configurazione di deadlock e, sotto fairness, entrambe le
 transizioni scattano infinite volte. La rete non modella l'ordine FIFO, garantito
-nel codice dalla `LinkedList` del buffer.
+nel codice dalla LinkedList del buffer.
 
-Nella versione task-based il buffer è una `LinkedBlockingQueue` e
-`notifyNewCmd` usa `offer`: il produttore non si blocca mai, ma se la coda è piena
+Nella versione task-based il buffer è una LinkedBlockingQueue e
+notifyNewCmd usa offer: il produttore non si blocca mai, ma se la coda è piena
 il comando viene scartato. La rete descrive quindi la variante multithread con
-`put` bloccante; per la task-based la transizione `put(Cmd)` va interpretata come
+put bloccante; per la task-based la transizione put(Cmd) va interpretata come
 non bloccante, con la possibile perdita del gettone-comando. Anche il controller
-task-based è un task su un `Executors.newSingleThreadExecutor`, ma la struttura di
+task-based è un task su un Executors.newSingleThreadExecutor, ma la struttura di
 sincronizzazione è la stessa: cambia solo l'implementazione della coda.
 
 ### 6.2 Prevenzione del deadlock: lock ordering per id
 
 ![Rete di Petri del lock ordering: due worker competono per i monitor di due palline, acquisiti in ordine di id.](figures/petri-lock-ordering.png)
 
-La rete isola il protocollo di acquisizione dei lock in `Ball.resolveCollision`.
+La rete isola il protocollo di acquisizione dei lock in Ball.resolveCollision.
 Due worker W1 e W2 devono risolvere collisioni che coinvolgono le stesse due
-palline A e B, con `A.id < B.id`. Il codice acquisisce sempre prima il lock della
+palline A e B, con A.id < B.id. Il codice acquisisce sempre prima il lock della
 pallina con id minore (A) e poi quello con id maggiore (B).
 
-`Lock_A` e `Lock_B` sono i monitor delle due palline, inizialmente disponibili.
-`W1_Acquire_A` e `W2_Acquire_A` competono per `Lock_A`; solo uno dei due ottiene
-il gettone. Il vincitore passa in `W*_Has_A` (attende B), poi acquisisce B e entra
-in `W*_Critical`; al termine rilascia entrambi i lock e torna pronto. Il perdente
+Lock_A e Lock_B sono i monitor delle due palline, inizialmente disponibili.
+W1_Acquire_A e W2_Acquire_A competono per Lock_A; solo uno dei due ottiene
+il gettone. Il vincitore passa in W*_Has_A (attende B), poi acquisisce B e entra
+in W*_Critical; al termine rilascia entrambi i lock e torna pronto. Il perdente
 resta pronto finché A non viene rilasciato.
 
 La rete è **1-safe** sui lock e sulle sezioni critiche. Non esiste **attesa
-circolare**: se W1 è in `W1_Has_A`, allora W1 possiede A e attende B; in quella
-marcatura `Lock_A` è vuoto, quindi W2 non può acquisire A e non può trovarsi in
-`W2_Critical` con B in mano. L'unica attesa possibile è quella del worker che ha
+circolare**: se W1 è in W1_Has_A, allora W1 possiede A e attende B; in quella
+marcatura Lock_A è vuoto, quindi W2 non può acquisire A e non può trovarsi in
+W2_Critical con B in mano. L'unica attesa possibile è quella del worker che ha
 già il primo lock; l'altro worker resta pronto. La rete è **viva**: quando il
 vincitore rilascia A e B, il perdente può acquisire A e procedere, e il ciclo si
 ripete. È l'ordine totale sugli id a rendere il protocollo privo di deadlock: senza
 di esso sarebbe raggiungibile lo stato con W1 che possiede A e attende B e W2 che
 possiede B e attende A.
 
-Il monitor di `PooolModel` (`kickHuman`, `setBotVelocity`, `handleHole`,
-`getSnapshot`) non ha una rete dedicata: è una singola risorsa acquisita in modo
+Il monitor di PooolModel (kickHuman, setBotVelocity, handleHole,
+getSnapshot) non ha una rete dedicata: è una singola risorsa acquisita in modo
 esclusivo. L'ordine di acquisizione è sempre modello → pallina (mai il contrario),
 quindi le transizioni che lo usano sono serializzate e non possono formare attese
 circolari. Le reti precedenti coprono i tre punti in cui la sincronizzazione è più
