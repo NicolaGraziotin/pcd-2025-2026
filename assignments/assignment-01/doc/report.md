@@ -437,112 +437,71 @@ di collisione della versione task-based.
 Le reti sono un'astrazione di **sincronizzazione**, non della fisica: un gettone
 rappresenta un attore o un task in una fase, non una pallina.
 
-### 6.1 Passo della versione multithread
+### 6.1 Canale di input: EDT, buffer limitato e ActiveController
 
-Per non appesantire il modello, la rete rappresenta solo la sequenza delle fasi di
-un passo; ogni place contiene N+1 gettoni, cioè i worker più il master. Le place
-B1 e B2 rappresentano i due punti di sincronizzazione del passo (fine move e fine
-collisioni): la transizione successiva è abilitata solo quando tutti gli N+1
-attori sono arrivati.
+![Rete di Petri del canale di input: EDT, buffer limitato e ActiveController.](figures/petri-input-controller.png)
 
-```mermaid
-flowchart LR
-    classDef trans fill:#2f3640,stroke:#2f3640,color:#fff;
+La rete astrae il percorso dell'input umano. L'EDT non esegue il comando: lo
+inserisce in un `BoundedBufferImpl<Cmd>` di capacità K = 100, da cui il thread
+`ActiveController` lo preleva e lo esegue sul modello. La place `buffer.empty`
+contiene i posti liberi, `buffer.items` i comandi pendenti; la loro somma è
+invariante e pari a K.
 
-    P0(("P0 pronti<br/>(N+1)"))
-    P1(("P1 move<br/>(N+1)"))
-    B1(("B1 barriera move<br/>(0..N+1)"))
-    P2(("P2 collisioni<br/>(N+1)"))
-    B2(("B2 barriera collisioni<br/>(0..N+1)"))
-    P3(("P3 finalizza + sleep<br/>(N+1)"))
+- `put(Cmd)` consuma un posto libero e il gettone dell'EDT, produce un comando e
+  restituisce l'EDT in attesa. Nella versione multithread è bloccante se il buffer
+  è pieno.
+- `get()` consuma un comando e il gettone del controller, libera un posto e porta
+  il controller in esecuzione.
+- `esecuzione completata` riporta il controller in attesa del prossimo comando.
 
-    T0["T0 avvia il passo"]:::trans
-    T1["T1 fine move"]:::trans
-    T2["T2 via libera collisioni"]:::trans
-    T3["T3 fine collisioni"]:::trans
-    T4["T4 via libera finalizzazione"]:::trans
-    T5["T5 prossimo passo"]:::trans
+La rete è **K-bounded**: `buffer.items` e `buffer.empty` non superano mai K,
+`Controller_Idle + Executing_Cmd = 1` e `EDT_Idle = 1`. È inoltre **viva**: se il
+buffer è vuoto `get()` è disabilitata ma `put()` è abilitata, perché l'EDT è pronto
+e c'è almeno un posto libero; se il buffer è pieno `put()` è disabilitata ma
+`get()` è abilitata, perché il controller è pronto e ci sono comandi da consumare.
+Non esiste quindi una configurazione di deadlock e, sotto fairness, entrambe le
+transizioni scattano infinite volte. La rete non modella l'ordine FIFO, garantito
+nel codice dalla `LinkedList` del buffer.
 
-    P0 -->|N+1| T0
-    T0 -->|N+1| P1
-    P1 -->|N+1| T1
-    T1 -->|N+1| B1
-    B1 -->|N+1| T2
-    T2 -->|N+1| P2
-    P2 -->|N+1| T3
-    T3 -->|N+1| B2
-    B2 -->|N+1| T4
-    T4 -->|N+1| P3
-    P3 -->|N+1| T5
-    T5 -->|N+1| P0
-```
+Nella versione task-based il buffer è una `LinkedBlockingQueue` e
+`notifyNewCmd` usa `offer`: il produttore non si blocca mai, ma se la coda è piena
+il comando viene scartato. La rete descrive quindi la variante multithread con
+`put` bloccante; per la task-based la transizione `put(Cmd)` va interpretata come
+non bloccante, con la possibile perdita del gettone-comando. Anche il controller
+task-based è un task su un `Executors.newSingleThreadExecutor`, ma la struttura di
+sincronizzazione è la stessa: cambia solo l'implementazione della coda.
 
-- T0 avvia il move: i worker muovono le palline piccole, il master le due palline
-  giocatore.
-- T1 porta tutti alla barriera B1; solo con N+1 gettoni T2 apre la fase di
-  collisione.
-- T3 porta alla barriera B2; T4 fa partire la finalizzazione single-thread
-  (collisione umano-bot, FPS, notifica, sonno).
-- In P3 i worker sono fermi in attesa del passo successivo, mentre il master
-  finalizza; per questo la place li rappresenta insieme.
+### 6.2 Prevenzione del deadlock: lock ordering per id
 
-La rete è viva e sicura sui due punti di sincronizzazione (capacità N+1). Il
-deadlock sui lock delle palline non compare perché è escluso dall'ordine totale
-degli id, non da una risorsa unica.
+![Rete di Petri del lock ordering: due worker competono per i monitor di due palline, acquisiti in ordine di id.](figures/petri-lock-ordering.png)
 
-### 6.2 Passo della versione task-based
+La rete isola il protocollo di acquisizione dei lock in `Ball.resolveCollision`.
+Due worker W1 e W2 devono risolvere collisioni che coinvolgono le stesse due
+palline A e B, con `A.id < B.id`. Il codice acquisisce sempre prima il lock della
+pallina con id minore (A) e poi quello con id maggiore (B).
 
-La rete è la stessa astrazione, ma invokeAll sostituisce la barriera: quando tutti
-i task di una fase hanno depositato il gettone, la transizione di join è abilitata e
-il master può passare alla fase successiva.
+`Lock_A` e `Lock_B` sono i monitor delle due palline, inizialmente disponibili.
+`W1_Acquire_A` e `W2_Acquire_A` competono per `Lock_A`; solo uno dei due ottiene
+il gettone. Il vincitore passa in `W*_Has_A` (attende B), poi acquisisce B e entra
+in `W*_Critical`; al termine rilascia entrambi i lock e torna pronto. Il perdente
+resta pronto finché A non viene rilasciato.
 
-```mermaid
-flowchart LR
-    classDef trans fill:#2f3640,stroke:#2f3640,color:#fff;
+La rete è **1-safe** sui lock e sulle sezioni critiche. Non esiste **attesa
+circolare**: se W1 è in `W1_Has_A`, allora W1 possiede A e attende B; in quella
+marcatura `Lock_A` è vuoto, quindi W2 non può acquisire A e non può trovarsi in
+`W2_Critical` con B in mano. L'unica attesa possibile è quella del worker che ha
+già il primo lock; l'altro worker resta pronto. La rete è **viva**: quando il
+vincitore rilascia A e B, il perdente può acquisire A e procedere, e il ciclo si
+ripete. È l'ordine totale sugli id a rendere il protocollo privo di deadlock: senza
+di esso sarebbe raggiungibile lo stato con W1 che possiede A e attende B e W2 che
+possiede B e attende A.
 
-    P0(("P0 engine pronto<br/>(1)"))
-    P1(("P1 move<br/>(N+1)"))
-    B1(("B1 join move<br/>(0..N+1)"))
-    P2(("P2 collisioni<br/>(M+1)"))
-    B2(("B2 join collisioni<br/>(0..M+1)"))
-    P3(("P3 finalizza + sleep<br/>(1)"))
-
-    T0["T0 submit move tasks"]:::trans
-    T1["T1 move completati"]:::trans
-    T2["T2 invokeAll: submit collisioni"]:::trans
-    T3["T3 collisioni completate"]:::trans
-    T4["T4 invokeAll ritorna"]:::trans
-    T5["T5 prossimo passo"]:::trans
-
-    P0 --> T0
-    T0 -->|N+1| P1
-    P1 -->|N+1| T1
-    T1 -->|N+1| B1
-    B1 -->|N+1| T2
-    T2 -->|M+1| P2
-    P2 -->|M+1| T3
-    T3 -->|M+1| B2
-    B2 -->|M+1| T4
-    T4 --> P3
-    P3 --> T5
-    T5 --> P0
-```
-
-- P1 contiene N task di move più il master che muove le palline giocatore.
-- P2 contiene M = 2N task di collisione (righe piccola-piccola e blocchi
-  giocatore-piccola) più il master bloccato su invokeAll.
-- I task sono creati e distrutti a ogni passo: i gettoni di P1 e P2 rappresentano
-  task, non thread persistenti. Per questo la rete non conserva il numero totale di
-  gettoni.
-- P3 rappresenta la finalizzazione single-thread e il sonno fino al frame
-  successivo.
-
-### 6.3 Pipeline di input
-
-Non serve una rete dedicata: l'input è un classico produttore/consumatore su una
-coda limitata a 100 elementi. Nella versione multithread put blocca quando la coda
-è piena; nella task-based offer scarta il comando. In entrambi i casi l'EDT non
-viene mai bloccato e i comandi sono applicati in ordine FIFO dal controller.
+Il monitor di `PooolModel` (`kickHuman`, `setBotVelocity`, `handleHole`,
+`getSnapshot`) non ha una rete dedicata: è una singola risorsa acquisita in modo
+esclusivo. L'ordine di acquisizione è sempre modello → pallina (mai il contrario),
+quindi le transizioni che lo usano sono serializzate e non possono formare attese
+circolari. Le reti precedenti coprono i tre punti in cui la sincronizzazione è più
+delicata: il canale di input, le barriere di fase e i lock delle palline.
 
 ---
 
