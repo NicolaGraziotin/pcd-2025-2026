@@ -8,12 +8,12 @@
 
 ## Indice
 
-1. [Exercise 1 - Smart Home Alarm System (Scala, Pekko)](#exercise-1---smart-home-alarm-system-scala-pekko)
-2. [Exercise 2 - Odds-and-Evens Game (Go)](#exercise-2---odds-and-evens-game-go)
+1. [Smart Home Alarm System (Scala, Pekko)](#smart-home-alarm-system-scala-pekko)
+2. [Odds-and-Evens Game (Go)](#odds-and-evens-game-go)
 
 ---
 
-## Exercise 1 - Smart Home Alarm System (Scala, Pekko)
+## Smart Home Alarm System (Scala, Pekko)
 
 ### Analisi del problema
 
@@ -128,7 +128,7 @@ L'output è interamente su log, il che rende leggibile la sequenza degli eventi 
 
 ---
 
-## Exercise 2 - Odds-and-Evens Game (Go)
+## Odds-and-Evens Game (Go)
 
 ### Analisi del problema
 
