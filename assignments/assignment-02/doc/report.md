@@ -9,7 +9,7 @@
 ## Indice
 1. [Analisi del Problema](#1-analisi-del-problema)
 2. [Design e Implementazione](#2-design-e-implementazione)
-3. [Punto Opzionale e Limiti](#3-punto-opzionale-e-limiti)
+3. [Punto Opzionale](#3-punto-opzionale)
 
 ---
 
